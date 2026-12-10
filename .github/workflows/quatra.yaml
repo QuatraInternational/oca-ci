@@ -1,0 +1,85 @@
+name: quatra
+# Builds the Python 3.12 image for Odoo 18.0 that Quatra's CI runs in. OCA publishes
+# no such image, and odoo.sh production runs Python 3.12 on Ubuntu 24.04 (noble).
+# Kept apart from OCA's ci.yaml so upstream updates merge without conflicts. ci.yaml
+# itself is disabled in the repository settings (Actions), so OCA's image matrix does
+# not build here; after merging upstream, check its changes to the build steps.
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, to pick up the latest Odoo 18.0 requirements and Chrome fixes.
+    - cron: "0 3 * * 1"
+concurrency:
+  group: quatra-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  IMAGE: ghcr.io/quatrainternational/oca-ci/py3.12-odoo18.0:latest
+jobs:
+  py312-odoo18:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: odoo
+        ports:
+          - 5432:5432
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          file: Dockerfile
+          build-args: &build-args |
+            codename=noble
+            chrome_milestone=139
+            python_version=3.12
+            odoo_version=18.0
+            odoo_org_repo=odoo/odoo
+            build_deps=setuptools-odoo wheel whool
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.source=${{ github.event.repository.html_url }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}
+          cache-to: type=local,dest=/tmp/.buildx-cache
+          load: true
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Tests
+        run: >-
+          docker run -v ${PWD}/tests:/mnt/tests --network=host -e PGHOST=localhost
+          ${{ env.IMAGE }} /mnt/tests/runtests.sh -v
+      - name: Python and Chrome versions
+        run: |
+          docker run ${{ env.IMAGE }} python --version
+          docker run ${{ env.IMAGE }} /opt/chrome-linux64/chrome --version
+      - name: Push image
+        uses: docker/build-push-action@v6
+        with:
+          file: Dockerfile
+          build-args: *build-args
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.source=${{ github.event.repository.html_url }}
+          cache-from: type=local,src=/tmp/.buildx-cache
+          cache-to: type=inline
+          push: true
+        if: >-
+          github.repository_owner == 'QuatraInternational'
+          && github.ref == 'refs/heads/master'
